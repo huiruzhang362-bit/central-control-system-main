@@ -2384,7 +2384,7 @@ function partDetailRowsOf(layoutNos){
     if(!prof) return;
     if(!rows) rows = [];
     (prof['零件']||[]).forEach((part,pi)=>{
-      const base = { partNo:part['零件名称']||'-', blockNo:part['分段号']||'-', flow:part['道次']||'-',
+      const base = { partNo:part['零件名称']||'-', blockNo:part['分段号']||'-', flow:formatPlanFlow(part['流向']||part['道次'])||'-',
         len:prof['实际使用长度mm'], seq:pi+1 };
       rows.push({...base, macroNo:'L', macroType:part['左端宏类型']||'-', macroParam:part['左端宏参数']||'-', macroDist:0});
       (part['孔']||[]).forEach((hole,hi)=>rows.push({...base, macroNo:`M${hi+1}`,
@@ -5230,6 +5230,7 @@ const SchedulePage = ({targetDate,dispatchConfirm,onConfirmDispatch,onCancelDisp
         nestNo:p.nestingLayoutNo||p.profileId||'-',
         spec:p.profileType||'-', length:p.length??'-',
         parts:p.partsQty??1, cutTime:Math.round(Number(p.cutTime)||0),
+        flow:formatPlanFlow(p.flow||p.flowDirection||p['流向']), material:p.material||p['材质']||'',
       }));
     }
     const n=Math.max(1,Number(task.materialCount)||1);
@@ -5239,6 +5240,8 @@ const SchedulePage = ({targetDate,dispatchConfirm,onConfirmDispatch,onCancelDisp
       key:`${task.key}::nest${i}`,
       nestNo:`${stem}H${suffix}${String(i+1).padStart(3,'0')}-${String(i+1).padStart(2,'0')}-02`,
       spec:'300×90×12×17', length:9000,
+      flow:formatPlanFlow(task.flow||task.flowDirection||['H1H2','H3G1'][i%2]),
+      material:task.material||'角钢(L)',
       /* 零件数：约 30% 的版图含 2 零件，合计≈1.3×（贴图七 26 型材/34 零件口径） */
       parts: i < Math.round(n*0.3) ? 2 : 1,
       cutTime:Math.round((Number(task.cutTime)||0)/n),
@@ -5250,23 +5253,45 @@ const SchedulePage = ({targetDate,dispatchConfirm,onConfirmDispatch,onCancelDisp
      ② 弹框加 计划时间筛选 + 层级筛选 + 分页（右对齐、单页隐藏）；③ 内容宽固定防抖动 */
   const [importPlanDate, setImportPlanDate] = useState('');
   const [importDateInput, setImportDateInput] = useState(''); /* v124：输入暂存，点「查询」才生效 */
+  const [importShipBlockInput,setImportShipBlockInput] = useState([]);
+  const [importShipBlock,setImportShipBlock] = useState([]);
+  const [importFlowInput,setImportFlowInput] = useState(undefined);
+  const [importMaterialInput,setImportMaterialInput] = useState(undefined);
+  const [importFlow,setImportFlow] = useState(undefined);
+  const [importMaterial,setImportMaterial] = useState(undefined);
   const [importPage, setImportPage] = useState(1);
   const IMPORT_PAGE_SIZE = 8;
   const scopedPool=useMemo(()=>tasks.filter(t=>scopeKeys.includes(t.key)),[tasks,scopeKeys]);
   const importPool=importOpen==='manual' ? scopedPool : tasks;
+  const importShipBlockOptions=useMemo(()=>{
+    const ships=new Map();
+    importPool.forEach(task=>{
+      if(!task.shipNo) return;
+      const ship=String(task.shipNo), block=String(task.blockNo||'');
+      if(!ships.has(ship)) ships.set(ship,new Set());
+      if(block) ships.get(ship).add(block);
+    });
+    return [...ships].sort(([a],[b])=>a.localeCompare(b)).map(([ship,blocks])=>({
+      value:ship,label:ship,children:[...blocks].sort().map(block=>({value:block,label:block})),
+    }));
+  },[importPool]);
+  const importFlowOptions=[...new Set(importPool.flatMap(t=>nestListOf(t).map(n=>n.flow)).filter(Boolean))].sort().map(value=>({value,label:value}));
+  const importMaterialOptions=[...new Set(importPool.flatMap(t=>nestListOf(t).map(n=>n.material)).filter(Boolean))].sort().map(value=>({value,label:value}));
+  const matchesImportNest=n=>(!importFlow||n.flow===importFlow)&&(!importMaterial||n.material===importMaterial);
   const importPkgEntries=useMemo(()=>{
     const byPkg={};
-    importPool.forEach(t=>{ const pkg=t.sourcePackageNo||t.packageNo||'-'; (byPkg[pkg]=byPkg[pkg]||[]).push(t); });
+    importPool.filter(t=>(!importShipBlock[0]||String(t.shipNo)===importShipBlock[0])&&(!importShipBlock[1]||String(t.blockNo)===importShipBlock[1])).forEach(t=>{ const pkg=t.sourcePackageNo||t.packageNo||'-'; (byPkg[pkg]=byPkg[pkg]||[]).push(t); });
     let entries=Object.entries(byPkg);
     /* 计划时间筛选（取包内首个工单的 prodShift / 计划时间字段） */
     if(importPlanDate) entries=entries.filter(([,list])=>(list[0].prodShift||list[0].scheduleDate||list[0].planDate||'').slice(0,10)===importPlanDate);
+    if(importFlow||importMaterial) entries=entries.map(([pkg,list])=>[pkg,list.filter(t=>nestListOf(t).some(matchesImportNest))]).filter(([,list])=>list.length);
     return entries;
-  },[importPool,importPlanDate]);
+  },[importPool,importPlanDate,importFlow,importMaterial,importShipBlock]);
   const importPageEntries=useMemo(()=>{
     const start=(importPage-1)*IMPORT_PAGE_SIZE;
     return importPkgEntries.slice(start,start+IMPORT_PAGE_SIZE);
   },[importPkgEntries,importPage]);
-  useEffect(()=>{ setImportPage(1); },[importPlanDate,importOpen]);
+  useEffect(()=>{ setImportPage(1); setImportChecked([]); },[importPlanDate,importFlow,importMaterial,importShipBlock,importOpen]);
   const importTreeData=useMemo(()=>{
     const meta=(t)=>({ date:(t.prodShift||t.scheduleDate||t.planDate||'-').toString().slice(0,10),
       plan:t.planningStatus||t.planStatus||'-', src:t.source||t.sourceType||'-' });
@@ -5287,15 +5312,15 @@ const SchedulePage = ({targetDate,dispatchConfirm,onConfirmDispatch,onCancelDisp
             React.createElement('span',{className:'wz-tree-pkg-id'},m.src))),
         key:`pkg:${pkg}`,
       };
-      return {...parent, children:list.flatMap(t=>nestListOf(t).map(n=>({
+      return {...parent, children:list.flatMap(t=>nestListOf(t).filter(matchesImportNest).map(n=>({
         title:React.createElement('span',{className:'wz-tree-pkg'},
           React.createElement('span',{className:'wz-tree-pkg-tag'},'套料版图号'),
-          React.createElement('span',{className:'wz-tree-pkg-id'},`${n.nestNo} · ${n.spec} · ${n.length} mm · ${n.cutTime}s`)),
+          React.createElement('span',{className:'wz-tree-pkg-id'},`${n.nestNo} · ${n.spec} · ${n.flow||'—'} · ${n.material||'—'} · ${n.length} mm · ${n.cutTime}s`)),
         key:`nest:${n.key}`,
       })))};
     });
     return rows;
-  },[importPageEntries]);
+  },[importPageEntries,importFlow,importMaterial]);
   const nestLeaves=importChecked.filter(k=>String(k).startsWith('nest:'));
   /* nest: key → taskKey（`${taskKey}::nestX` 的前段） */
   const nestTaskKeyOf=k=>String(k).slice(5).split('::')[0];
@@ -5933,26 +5958,42 @@ const SchedulePage = ({targetDate,dispatchConfirm,onConfirmDispatch,onCancelDisp
       '已选中 ',React.createElement('span',{style:{color:'#EE6402',fontWeight:600}},`${nestLeaves.length}`),' 条'),
     /* v118（用户第9条）筛选行；v124（用户图三）：「全部层级」控件删除，改规范「查询/重置」按钮组 ——
        输入暂存 importDateInput，点查询才提交（与列表页工具栏同交互），重置双清 */
-    React.createElement('div',{style:{display:'flex',alignItems:'center',gap:10,marginBottom:10}},
+    React.createElement('div',{style:{display:'flex',alignItems:'center',gap:10,marginBottom:10,flexWrap:'wrap'}},
       React.createElement(DatePicker,{
         value: importDateInput ? dayjs(importDateInput) : null, allowClear:true,
         format:'YYYY-MM-DD', placeholder:'按计划时间筛选', style:{width:180},
         onChange: d => setImportDateInput(d ? d.format('YYYY-MM-DD') : ''),
       }),
+      React.createElement(Cascader,{
+        placeholder:'按船号/分段号筛选', 'aria-label':'按船号/分段号筛选',
+        options:importShipBlockOptions, value:importShipBlockInput,
+        changeOnSelect:true, expandTrigger:'hover', allowClear:true,
+        displayRender:labels=>labels.join(' — '), style:{width:190},
+        onChange:values=>setImportShipBlockInput(values||[]),
+      }),
+      React.createElement(Select,{
+        placeholder:'按流向筛选', 'aria-label':'按流向筛选', allowClear:true, showSearch:true,
+        style:{width:150}, value:importFlowInput, options:importFlowOptions, onChange:setImportFlowInput,
+      }),
+      React.createElement(Select,{
+        placeholder:'按材质筛选', 'aria-label':'按材质筛选', allowClear:true, showSearch:true,
+        style:{width:150}, value:importMaterialInput, options:importMaterialOptions, onChange:setImportMaterialInput,
+      }),
       React.createElement(KButton,{size:'small',style:{width:90},onClick:()=>{
-        if(!importDateInput){ msg.warning('请先选择计划时间后再查询'); return; }
-        setImportPlanDate(importDateInput);
+        setImportPlanDate(importDateInput); setImportShipBlock([...importShipBlockInput]);
+        setImportFlow(importFlowInput); setImportMaterial(importMaterialInput);
+        setImportChecked([]); setImportPage(1);
       }},React.createElement('span',null,'查询')),
       React.createElement(KButton,{size:'small',style:{width:62},
-        disabled: !importDateInput && !importPlanDate,
-        onClick:()=>{ setImportDateInput(''); setImportPlanDate(''); },
+        disabled: !importDateInput && !importPlanDate && !importFlowInput && !importFlow && !importMaterialInput && !importMaterial && !importShipBlockInput.length && !importShipBlock.length,
+        onClick:()=>{ setImportShipBlockInput([]); setImportShipBlock([]); setImportDateInput(''); setImportPlanDate(''); setImportFlowInput(undefined); setImportMaterialInput(undefined); setImportFlow(undefined); setImportMaterial(undefined); setImportChecked([]); setImportPage(1); },
       },React.createElement('span',null,'重置'))
     ),
     /* v101：树容器固定高度（防抖动） */
     React.createElement('div',{style:{border:'1px solid #f0f0f0', borderRadius:6, padding:'8px 12px', height:340, overflowY:'auto', overflowX:'auto'}},
       React.createElement(Tree,{
         checkable:true, selectable:false,
-        key: 'imp'+importPage+':'+importPlanDate,   /* 翻页/查询后重挂，展开态一致防抖 */
+        key: JSON.stringify(['imp',importPage,importPlanDate,importFlow,importMaterial,importShipBlock]),   /* 翻页/查询后重挂，展开态一致防抖 */
         treeData:importTreeData, checkedKeys:importChecked,
         onCheck:keys=>setImportChecked(keys),
       })),
@@ -7335,13 +7376,24 @@ const renderDetailPlanningStatus = (status) => {
     )
   );
 };
+const PLAN_SHIP_STORE_KEY = 'pccs.planShipOverrides.v1';
+const planShipIdentity = row => JSON.stringify([row.packageNo, row.nestingLayoutNo || row.profileId || row.key]);
+const readPlanShipOverrides = () => {
+  try {
+    const value = JSON.parse(localStorage.getItem(PLAN_SHIP_STORE_KEY) || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch (_) { return {}; }
+};
 const PlanPage = ({data, onNavigate, onScheduleTargetDate}) => {
   const msg = useMsg();
   const { modal } = App.useApp();
   const [plans, setPlans] = useState(() => {
     const packageDates = new Map();
     const packageCreatedAt = new Map();
-    const base = applyPlanProdDateStore(data).map((item, index) => {
+    const shipOverrides = readPlanShipOverrides();
+    const base = applyPlanProdDateStore(data).map((original, index) => {
+      const savedShip = shipOverrides[planShipIdentity(original)];
+      const item = typeof savedShip === 'string' ? {...original, shipNo:savedShip} : original;
       const scheduleDate = item.scheduleDate || packageDates.get(item.packageNo) || randomPlanDate();
       packageDates.set(item.packageNo, scheduleDate);
       const createdAt = item.createdAt || item.createTime || packageCreatedAt.get(item.packageNo)
@@ -7403,6 +7455,9 @@ const PlanPage = ({data, onNavigate, onScheduleTargetDate}) => {
   const [pkgBlockHint, setPkgBlockHint] = useState(false);
   const [newForm] = Form.useForm();
   const [selectedPkgs, setSelectedPkgs] = useState([]);
+  const [selectedPlanRows, setSelectedPlanRows] = useState([]);
+  const [shipEditOpen, setShipEditOpen] = useState(false);
+  const [shipEditForm] = Form.useForm();
   const [detailProfile, setDetailProfile] = useState(null);
   /* v84：零件详情抽屉（本型材的宏事件行）；v138：抽屉标题 = 套料版图号 + 详情 */
   const [partRows, setPartRows] = useState(null);
@@ -7551,28 +7606,37 @@ const PlanPage = ({data, onNavigate, onScheduleTargetDate}) => {
     () => (activePkg ? plans.filter(item => item.packageNo === activePkg.packageNo) : []),
     [plans, activePkg]
   );
-  /* 分页在 Table 之外，数据自己做切片 */
-  /* 表体铺满（v40）：设计稿 1543:53066 里表格一直铺到面板底、最后一行被面板裁掉半行，
-     而演示数据里一个切割包只有 10 条型材 —— pageSize 13 时表格底部就会空出一截白（用户红框处）。
-     这里在「本页行数 < 可视行数」时用本页已有行循环补足，套料版图号末位序号 +n，
-     补出来的行看起来是另一张料；只影响展示，不动 plans 原始数据。
-     padTo 取 min(可视行数, pageSize)：用户手动把每页改成 10 时不会凭空多出行。 */
-  const activePageRows = useMemo(() => {
-    const start = (detailPage - 1) * detailPageSize;
-    const page = activeRows.slice(start, start + detailPageSize);
-    const padTo = Math.min(autoRowCount, detailPageSize);
-    if (!page.length || page.length >= padTo) return page;
-    const bumpTail = (s, n) => {
-      const m = String(s || '').match(/^(.*?)(\d+)(\D*)$/);
-      return m ? m[1] + String(Number(m[2]) + n).padStart(m[2].length, '0') + m[3] : s;
-    };
-    const filled = page.slice();
-    const base = page[page.length - 1];      // 以本页最后一条为母本，序号继续往下排（不打断流水号）
-    for (let i = 1; filled.length < padTo; i += 1) {
-      filled.push({ ...base, key: `${base.key}#fill${i}`, nestingLayoutNo: bumpTail(base.nestingLayoutNo, i) });
-    }
-    return filled;
-  }, [activeRows, detailPage, detailPageSize, autoRowCount]);
+  // 仅展示真实计划行，避免占位补行被当作可修改记录。
+  const activePageRows = useMemo(() =>
+    activeRows.slice((detailPage - 1) * detailPageSize, detailPage * detailPageSize),
+    [activeRows, detailPage, detailPageSize]);
+  useEffect(() => {
+    setSelectedPlanRows([]);
+    setShipEditOpen(false);
+  }, [activePkg?.packageNo, planTab, shipFilter, blockFilter, planDateFilter]);
+  const selectedShipRows = activeRows.filter(row => selectedPlanRows.includes(row.key));
+  const openShipEdit = () => {
+    if (!selectedShipRows.length) return;
+    const ships = [...new Set(selectedShipRows.map(row => row.shipNo))];
+    shipEditForm.resetFields();
+    shipEditForm.setFieldsValue({shipNo:ships.length === 1 ? ships[0] : ''});
+    setShipEditOpen(true);
+  };
+  const confirmShipEdit = async () => {
+    let values;
+    try { values = await shipEditForm.validateFields(); } catch (_) { return; }
+    const shipNo = values.shipNo.trim();
+    const keys = new Set(selectedShipRows.map(row => row.key));
+    if (!keys.size) { setShipEditOpen(false); return; }
+    const overrides = readPlanShipOverrides();
+    selectedShipRows.forEach(row => { overrides[planShipIdentity(row)] = shipNo; });
+    try { localStorage.setItem(PLAN_SHIP_STORE_KEY, JSON.stringify(overrides)); }
+    catch (_) { msg.error('保存失败，请检查浏览器存储空间后重试'); return; }
+    syncPlans(plans.map(row => keys.has(row.key) ? {...row, shipNo} : row));
+    setShipEditOpen(false);
+    setSelectedPlanRows([]);
+    msg.success(`已修改 ${keys.size} 条记录的船号`);
+  };
   /* v43：滚动区「上下边缘渐隐投影」的驱动状态机已整体移除 ——
      原先这里是一个 useScrollEdges hook（EDGE_ENTER=4 / EDGE_LEAVE=2 滞回、方向决断、
      passive scroll + rAF 合并、ResizeObserver 兜底），外加 tblEdges（右表体）与
@@ -7899,24 +7963,19 @@ const PlanPage = ({data, onNavigate, onScheduleTargetDate}) => {
       render:(_,pkg)=>React.createElement(KButton,{size:'small',type:'link',danger:true,onClick:()=>deletePackage(pkg)},'删除') },
   ];
 
-  // 字段顺序按需求固定：套料版图号 / 船号 / 分段号 / 程序号 / 型材规格 / 材质 / 长度（mm） / 零件数 / 预估切割时间(s)
-  // 列宽：**直接用设计稿各列容器真宽**（合计正好 1098，+ 操作列 112 = 面板内宽 1210），
-  // 1920 下 1:1 命中；窄屏等比压缩，但保留 1000px 可读下限 —— 再窄就横向滚动、操作列固定右侧。
-  // 设计稿列宽（node 125:382331 各列容器）：233 / 74 / 75 / 190 / 146 / 83 / 107 / 73 / 117
-  const DESIGN_REST_W = 1098;                     // 设计稿非操作列合计（1210 − 操作列 112）
-  const availW = Math.max(1000, tableW || detailBox.w || 1210);
-  /* 操作列按设计稿 125:382200 固定 112（原按 16.5% 比例算，1920 下会到 200+，把「详情」挤到最左） */
-  const opColW = 112;
-  /* v71：消除横向滚动条 —— 表体竖向滚动条占 8px + 面板左右描边 2px，从可用宽一并扣除；
-     各列 Math.round 的取整误差由「套料版图号」列吸收，保证 Σ列宽 = 表体可视宽 */
-  const restW = availW - opColW - 10;
-  const restWs = [233,74,75,190,146,83,107,73,117].map(colW0 => Math.round(restW * colW0 / DESIGN_REST_W));
-  restWs[0] += restW - restWs.reduce((a,b)=>a+b,0);
+  // 为短代码列保留紧凑宽度，优先保障版图号、流向与型材规格可读。
+  // 窄窗口保持最小列宽，表格内部横向滚动；宽窗口余量分配给版图号。
+  const availW = Math.max(1180, tableW || detailBox.w || 1210);
+  const opColW = 72;
+  const restW = availW - opColW - 10 - 48;
+  const restWs = [235,72,68,70,135,80,90,64,136,100];
+  restWs[0] += Math.max(0, restW - restWs.reduce((a,b)=>a+b,0));
   const colW = i => restWs[i];
   const pkgDetailCols = [
     { title:'套料版图号', dataIndex:'nestingLayoutNo', width:colW(0), ellipsis:true },
-    { title:'船号', dataIndex:'shipNo', width:colW(1) },
-    { title:'分段号', dataIndex:'blockNo', width:colW(2) },
+    { title:'船号', dataIndex:'shipNo', width:colW(1), ellipsis:true },
+    { title:'流向', dataIndex:'flow', width:colW(9), ellipsis:true, render:v=>v||'—' },
+    { title:'分段号', dataIndex:'blockNo', width:colW(2), ellipsis:true },
     { title:'程序号', dataIndex:'programNo', width:colW(3), ellipsis:true,
       render:v=>plain(v) },
     { title:'型材规格', dataIndex:'profileType', width:colW(4), ellipsis:true,
@@ -8087,6 +8146,9 @@ const PlanPage = ({data, onNavigate, onScheduleTargetDate}) => {
           disabled: !planDateFilter && !planDateInput,
           onClick:()=>{ setPlanDateInput(''); setPlanDateFilter(''); setSelectedPkgs([]); },
         },React.createElement('span',null,'重置')),
+        React.createElement(KButton,{
+          style:{marginLeft:'auto'}, disabled:!selectedShipRows.length, onClick:openShipEdit,
+        },'修改船号'),
       ),
 
       // ② 双栏主体：左卡片列 / 右型材明细
@@ -8166,6 +8228,13 @@ const PlanPage = ({data, onNavigate, onScheduleTargetDate}) => {
               React.createElement(Table,{
                 columns:pkgDetailCols,
                 dataSource:activePageRows,
+                rowSelection:{
+                  columnWidth:48, fixed:true,
+                  selectedRowKeys:selectedPlanRows,
+                  onChange:setSelectedPlanRows,
+                  preserveSelectedRowKeys:true,
+                  getCheckboxProps:row=>({'aria-label':`选择套料 ${row.nestingLayoutNo}`}),
+                },
                 rowKey:'key',
                 scroll:{x: availW - 10, y: detailTableY},
                 locale:{emptyText:'请选择左侧切割包'},
@@ -8227,6 +8296,20 @@ const PlanPage = ({data, onNavigate, onScheduleTargetDate}) => {
           detailProfile.scheduleDate || React.createElement(Text,{type:'secondary'},'未排期')),
         React.createElement(Descriptions.Item,{label:'生产日期'},
           normalizeProdDate(detailProfile.prodShift) || React.createElement(Text,{type:'secondary'},'未排期')),
+      )
+    ),
+
+    React.createElement(Modal,{
+      title:'修改船号', open:shipEditOpen, width:640, centered:true,
+      okText:'确认修改', cancelText:'取消', maskClosable:false,
+      onCancel:()=>setShipEditOpen(false), onOk:confirmShipEdit,
+    },
+      React.createElement('p',null,`将修改当前切割包中选中的 ${selectedShipRows.length} 条套料记录，切割包号、分段号及文件名保持不变。`),
+      React.createElement(Form,{form:shipEditForm,layout:'vertical'},
+        React.createElement(Form.Item,{
+          name:'shipNo',label:'新船号',
+          rules:[{required:true,whitespace:true,message:'请输入船号'},{max:64,message:'船号最多 64 个字符'}],
+        },React.createElement(Input,{placeholder:'请输入新船号',maxLength:64,onPressEnter:confirmShipEdit}))
       )
     ),
 

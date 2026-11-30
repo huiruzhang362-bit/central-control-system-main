@@ -108,11 +108,23 @@ const PLAN_STATUSES = {
   DISPATCHED:{label:'已下发',color:'success'},
 };
 const PLAN_ITEM_STATUSES = ['NOT_STARTED','PLANNED','PLANNED','PLANNED','ABNORMAL'];
+// 流向统一为「前缀_道次」；已有前缀保留，旧道次按 X_ 展示。
+const formatPlanFlow = value => String(value || '').split(/\s*\/\s*/).map(v => {
+  const flow = v.trim();
+  return flow && !flow.includes('_') ? `X_${flow}` : flow;
+}).filter(Boolean).join(' / ');
 const makePlansFromSchedDb = (db) => {
   if (!db || !Array.isArray(db.materials) || !db.materials.length) return makePlans(22);
   const batchInfo = typeof window !== 'undefined' && window.listSchedBatches
     ? new Map(window.listSchedBatches(db).map(b => [`${b.ship}|${b.segment}|${b.program}`, b]))
     : new Map();
+  const flowsByProfile = new Map();
+  (db.parts || []).forEach(part => {
+    const flow = formatPlanFlow(part.flow || part.dao_ci_raw);
+    if (!flow) return;
+    if (!flowsByProfile.has(part.profile_id)) flowsByProfile.set(part.profile_id, new Set());
+    flowsByProfile.get(part.profile_id).add(flow);
+  });
   return db.materials
     .filter(row => row.cut_time_raw == null || row.cut_time_raw > 0)
     .map((row, idx) => {
@@ -124,7 +136,8 @@ const makePlansFromSchedDb = (db) => {
         profileId: row.file_name || `P${row.profile_id || idx + 1}`,
         shipNo: row.ship,
         blockNo: row.segment,
-        programNo: row.program || row.program_code,
+        flow: formatPlanFlow(row.flow || [...(flowsByProfile.get(row.profile_id) || [])].join(' / ')),
+        programNo: row.program_code || row.program,
         packageNo,
         nestingLayoutNo: row.file_name || `${packageNo}-${padZ(idx + 1, 3)}`,
         scheduleDate: '',
