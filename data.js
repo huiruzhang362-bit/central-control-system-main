@@ -5,10 +5,14 @@
 // ===========================================================================
 
 const ROWS = 12, COLS = 26;
+/* 2026-12-04（用户）：库存看板列顺序与空缺 —— 全局列号从左到右 21→1（3区在最左）；
+   层体系保持 19 层不变。空缺由「顶部 16 个」（原 4 列×4 行）改为「底部 13 个」：
+   列17 空 层5~1（colHeight 14）、列16 空 层5~1（14）、列15 空 层3~1（16）；
+   3区 列21~14 = [19,19,19,19,14,14,16,19]；2区 列13~6 同构；1区 列05~01 满高 19。 */
 const AREA_CONFIGS = [
-  { key:'zone-3', name:'3号分区', shortName:'3区', colHeights:[19,19,19,19,15,15,15,15] },
-  { key:'zone-2', name:'2号分区', shortName:'2区', colHeights:[19,19,19,19,15,15,15,15] },
-  { key:'zone-1', name:'1号分区', shortName:'1区', colHeights:[19,19,19,19,19] },
+  { key:'zone-3', name:'3号分区', shortName:'3区', startCol:21, colHeights:[19,19,19,19,14,14,16,19] },
+  { key:'zone-2', name:'2号分区', shortName:'2区', startCol:13, colHeights:[19,19,19,19,14,14,16,19] },
+  { key:'zone-1', name:'1号分区', shortName:'1区', startCol:5,  colHeights:[19,19,19,19,19] },
 ];
 const SPEC_LIST  = ['H200×200×8×12', 'L100×100×8', 'T150×150×10', 'I250×125×8', 'C180×75×7'];
 const MAT_LIST   = ['Q235B', 'Q345B', 'A36', 'DH36'];
@@ -44,12 +48,13 @@ const initGrid = () => {
       cols,
       levels: maxLevels,
       totalBins: area.colHeights.reduce((sum, height) => sum + height, 0),
-      colLabels: Array.from({length:cols}, (_,i)=>`列${padZ(i+1)}`),
+      /* 2026-12-04：列标签与 binNo 用全局列号（startCol 从左到右递减），跨分区连续 21→1 */
+      colLabels: Array.from({length:cols}, (_,i)=>`列${padZ(area.startCol - i)}`),
       rows: Array.from({length:maxLevels}, (_,rowIdx) =>
         Array.from({length:cols}, (_,colIdx) => {
           if (rowIdx >= area.colHeights[colIdx]) return null;
           const level = maxLevels - rowIdx;
-          const col = colIdx + 1;
+          const col = area.startCol - colIdx;
           const st = pick(STATUS_WEIGHTS);
           const has = st === 'occupied' || st === 'locked' || st === 'abnormal';
           const binNo = `${area.shortName}-${padZ(level)}-${padZ(col)}`;

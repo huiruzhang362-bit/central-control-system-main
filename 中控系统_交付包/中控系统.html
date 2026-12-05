@@ -2904,7 +2904,8 @@ const InventoryDashboard = ({gridData, inventoryData}) => {
           `已选中: ${selected.binNo}`
         ),
         React.createElement(Text,{type:'secondary',style:{fontSize:14}},
-          '1号分区 95 库位 / 2号分区 136 库位 / 3号分区 136 库位'
+          /* 2026-12-04：分区库位数改为从配置实时取值（避免硬编码过期） */
+          [...gridData].reverse().map(a=>`${a.name} ${a.totalBins} 库位`).join(' / ')
         ),
       ),
     },
